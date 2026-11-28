@@ -1,0 +1,115 @@
+name: Kelivo Lite ARM32 landscape
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/kelivo-lite-landscape.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Chevey339/kelivo
+          ref: 136708fa538874abf8d6af1cac92a3a16537a309
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.9'
+          channel: stable
+          cache: true
+      - name: Apply landscape and low-end device patch
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          
+          def change(path, pairs):
+              p = Path(path)
+              s = p.read_text()
+              for old, new in pairs:
+                  if s.count(old) != 1:
+                      raise RuntimeError(f"{path}: expected exactly one occurrence of {old!r}, got {s.count(old)}")
+                  s = s.replace(old, new)
+              p.write_text(s)
+          
+          change("lib/features/home/widgets/chat_input_bar.dart", [
+              ("child: BackdropFilter(\n                          filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),",
+               "child: BackdropFilter(\n                          enabled: false,\n                          filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),"),
+              ("    _controller.addListener(_syncUsageDraft);",
+               "    widget.focusNode?.addListener(_liteFocusChanged);\n    _controller.addListener(_syncUsageDraft);"),
+              ("  void _onTextChanged(String _) => setState(() {});",
+               "  void _onTextChanged(String _) => setState(() {});\n\n  void _liteFocusChanged() {\n    if (mounted) setState(() {});\n  }"),
+              ("    _controller.removeListener(_syncUsageDraft);",
+               "    widget.focusNode?.removeListener(_liteFocusChanged);\n    _controller.removeListener(_syncUsageDraft);"),
+              ("    super.didUpdateWidget(oldWidget);\n    if (oldWidget.documentRoute",
+               "    super.didUpdateWidget(oldWidget);\n    if (oldWidget.focusNode != widget.focusNode) {\n      oldWidget.focusNode?.removeListener(_liteFocusChanged);\n      widget.focusNode?.addListener(_liteFocusChanged);\n    }\n    if (oldWidget.documentRoute"),
+              ("    final inputFillColor = _inputFillColor(",
+               "    final liteLandscape = defaultTargetPlatform == TargetPlatform.android &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    final liteEditing = (widget.focusNode?.hasFocus ?? false) ||\n        View.of(context).viewInsets.bottom > 0 ||\n        _isExpanded || _ownsVoiceSession || _controller.text.trim().isNotEmpty || _hasDraftMedia;\n    final inputFillColor = _inputFillColor("),
+              ("color: inputFillColor,",
+               "color: inputFillColor.withValues(alpha: liteLandscape ? (liteEditing ? 0.94 : 0.0) : 1.0),"),
+          ])
+          change("lib/features/home/pages/home_page.dart", [
+              ("    if (desktop ||\n        _surface == HomeSurface.chat && width >= AppBreakpoints.tablet) {",
+               "    final liteLandscape = !kIsWeb && Platform.isAndroid &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    if (desktop ||\n        !liteLandscape && _surface == HomeSurface.chat && width >= AppBreakpoints.tablet) {"),
+              ("  Widget _buildMobileBody(BuildContext context, ColorScheme cs) {\n    final bottomContentPadding = _controller.inputBarHeight + 16;",
+               "  Widget _buildMobileBody(BuildContext context, ColorScheme cs) {\n    final liteLandscape = !kIsWeb && Platform.isAndroid &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    final bottomContentPadding = _controller.inputBarHeight + (liteLandscape ? 4 : 16);"),
+              ("              context,\n              topContentPadding: topContentPadding,\n              bottomContentPadding: bottomContentPadding,\n              dividerPadding: const EdgeInsets.symmetric(\n                vertical: 10,",
+               "              context,\n              fullWidth: liteLandscape,\n              topContentPadding: topContentPadding,\n              bottomContentPadding: bottomContentPadding,\n              dividerPadding: const EdgeInsets.symmetric(\n                vertical: 10,"),
+              ("      rightOverlayWidth:\n          fullWidth &&\n              settings.desktopMessageNavButtonsMode",
+               "      rightOverlayWidth:\n          fullWidth && _controller.isDesktopPlatform &&\n              settings.desktopMessageNavButtonsMode"),
+          ])
+          change("lib/features/home/widgets/chat_input_overlay_layout.dart", [
+              ("    final isDark = Theme.of(context).brightness == Brightness.dark;",
+               "    final isDark = Theme.of(context).brightness == Brightness.dark;\n    final liteLandscape = Theme.of(context).platform == TargetPlatform.android &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;"),
+              ("                  if (backgroundImageActive && topBackground != null)\n                    _BackgroundOverlay(\n                      overlayKey: const Key(\n                        'chat-input-overlay-bottom-background',",
+               "                  if (!liteLandscape && backgroundImageActive && topBackground != null)\n                    _BackgroundOverlay(\n                      overlayKey: const Key(\n                        'chat-input-overlay-bottom-background',"),
+              ("                  else if (!backgroundImageActive)\n                    const Positioned(\n                      left: 0,\n                      right: 0,\n                      bottom: 0,",
+               "                  else if (!liteLandscape && !backgroundImageActive)\n                    const Positioned(\n                      left: 0,\n                      right: 0,\n                      bottom: 0,"),
+          ])
+          change("android/app/src/main/AndroidManifest.xml", [
+              ("    </application>", '        <meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false" />\n    </application>'),
+          ])
+          p = Path("lib/secrets/fallback.dart")
+          p.parent.mkdir(parents=True, exist_ok=True)
+          p.write_text("const String siliconflowFallbackKey = '';\n")
+          PY
+          git diff --check
+      - name: Generate test signing key
+        shell: bash
+        run: |
+          keytool -genkeypair -noprompt -keystore android/app/key.jks -storetype JKS -storepass android -keypass android -alias kelivolite -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Kelivo Lite test build'
+          printf '%s\n' 'storeFile=key.jks' 'storePassword=android' 'keyAlias=kelivolite' 'keyPassword=android' > android/key.properties
+      - name: Build ARM32 release
+        run: flutter build apk --release --target-platform android-arm --split-per-abi
+      - name: Verify APK
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/Kelivo-Lite-arm32.apk
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile('dist/Kelivo-Lite-arm32.apk') as z:
+              assert 'lib/armeabi-v7a/libapp.so' in z.namelist()
+              assert not any(n.startswith(('lib/arm64-v8a/', 'lib/x86_64/')) for n in z.namelist())
+          PY
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -n1)
+          "$AAPT" dump badging dist/Kelivo-Lite-arm32.apk | tee dist/apk-info.txt
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          m = re.search(r"sdkVersion:'(\d+)'", Path('dist/apk-info.txt').read_text())
+          assert m and int(m[1]) <= 27, 'APK minimum SDK exceeds Android 8.1'
+          PY
+          sha256sum dist/Kelivo-Lite-arm32.apk > dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelivo-Lite-arm32
+          path: dist/
+          if-no-files-found: error
