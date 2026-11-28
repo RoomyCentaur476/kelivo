@@ -21,7 +21,7 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.44.9'
+          flutter-version: '3.47.6'
           channel: stable
           cache: true
       - name: Apply landscape and low-end device patch
@@ -54,6 +54,9 @@ jobs:
                "    final liteLandscape = defaultTargetPlatform == TargetPlatform.android &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    final liteEditing = (widget.focusNode?.hasFocus ?? false) ||\n        View.of(context).viewInsets.bottom > 0 ||\n        _isExpanded || _ownsVoiceSession || _controller.text.trim().isNotEmpty || _hasDraftMedia;\n    final inputFillColor = _inputFillColor("),
               ("color: inputFillColor,",
                "color: inputFillColor.withValues(alpha: liteLandscape ? (liteEditing ? 0.94 : 0.0) : 1.0),"),
+          ])
+          change("lib/features/home/widgets/chat_input_bar.dart", [
+              ("hintText: _hint(context),", "hintText: liteLandscape ? null : _hint(context),"),
           ])
           change("lib/features/home/pages/home_page.dart", [
               ("    if (desktop ||\n        _surface == HomeSurface.chat && width >= AppBreakpoints.tablet) {",
