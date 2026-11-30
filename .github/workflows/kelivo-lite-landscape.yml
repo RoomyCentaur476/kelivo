@@ -1,4 +1,4 @@
-name: Kelivo Lite ARM32 landscape
+name: Kelivo Lite V2 ARM32
 on:
   workflow_dispatch:
   push:
@@ -24,7 +24,18 @@ jobs:
           flutter-version: '3.47.6'
           channel: stable
           cache: true
-      - name: Apply landscape and low-end device patch
+      - name: Fetch licensed Inter variable fonts (pinned revision)
+        shell: bash
+        run: |
+          mkdir -p assets/fonts/kelivo_lite
+          BASE='https://raw.githubusercontent.com/google/fonts/0b58fb370093f9a9f4ff785d94405710b79de67c/ofl/inter'
+          curl --fail --location --retry 3 "$BASE/Inter%5Bopsz%2Cwght%5D.ttf" -o assets/fonts/kelivo_lite/InterVariable.ttf
+          curl --fail --location --retry 3 "$BASE/Inter-Italic%5Bopsz%2Cwght%5D.ttf" -o assets/fonts/kelivo_lite/InterVariable-Italic.ttf
+          curl --fail --location --retry 3 "$BASE/OFL.txt" -o assets/fonts/kelivo_lite/OFL.txt
+          test "$(wc -c < assets/fonts/kelivo_lite/InterVariable.ttf)" -eq 876576
+          test "$(wc -c < assets/fonts/kelivo_lite/InterVariable-Italic.ttf)" -eq 906596
+          grep -q 'SIL OPEN FONT LICENSE' assets/fonts/kelivo_lite/OFL.txt
+      - name: Apply V2 typography, landscape and low-end device patch
         shell: bash
         run: |
           python3 - <<'PY'
@@ -58,16 +69,62 @@ jobs:
           change("lib/features/home/widgets/chat_input_bar.dart", [
               ("hintText: _hint(context),", "hintText: liteLandscape ? null : _hint(context),"),
           ])
+          # Use the embedded sidebar on Android landscape, not the mobile overlay drawer.
           change("lib/features/home/pages/home_page.dart", [
               ("    if (desktop ||\n        _surface == HomeSurface.chat && width >= AppBreakpoints.tablet) {",
-               "    final liteLandscape = !kIsWeb && Platform.isAndroid &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    if (desktop ||\n        !liteLandscape && _surface == HomeSurface.chat && width >= AppBreakpoints.tablet) {"),
-              ("  Widget _buildMobileBody(BuildContext context, ColorScheme cs) {\n    final bottomContentPadding = _controller.inputBarHeight + 16;",
-               "  Widget _buildMobileBody(BuildContext context, ColorScheme cs) {\n    final liteLandscape = !kIsWeb && Platform.isAndroid &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    final bottomContentPadding = _controller.inputBarHeight + (liteLandscape ? 4 : 16);"),
-              ("              context,\n              topContentPadding: topContentPadding,\n              bottomContentPadding: bottomContentPadding,\n              dividerPadding: const EdgeInsets.symmetric(\n                vertical: 10,",
-               "              context,\n              fullWidth: liteLandscape,\n              topContentPadding: topContentPadding,\n              bottomContentPadding: bottomContentPadding,\n              dividerPadding: const EdgeInsets.symmetric(\n                vertical: 10,"),
+               "    final liteLandscape = !kIsWeb && Platform.isAndroid &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    if (desktop ||\n        _surface == HomeSurface.chat && (liteLandscape || width >= AppBreakpoints.tablet)) {"),
+              ("      embeddedSidebarWidth: _controller.embeddedSidebarWidth,",
+               "      embeddedSidebarWidth: !kIsWeb && Platform.isAndroid &&\n              MediaQuery.orientationOf(context) == Orientation.landscape\n          ? _controller.embeddedSidebarWidth.clamp(0.0, MediaQuery.sizeOf(context).width * 0.45).toDouble()\n          : _controller.embeddedSidebarWidth,"),
+              ("  Widget _buildTabletBody(BuildContext context, ColorScheme cs) {\n    final fullWidth =\n        !kIsWeb &&\n        _controller.isDesktopPlatform &&\n        context.watch<SettingsProvider>().desktopFullWidthChat;",
+               "  Widget _buildTabletBody(BuildContext context, ColorScheme cs) {\n    final liteLandscape = !kIsWeb && Platform.isAndroid &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;\n    final fullWidth = (liteLandscape && !_controller.tabletSidebarOpen) ||\n        (!kIsWeb && _controller.isDesktopPlatform &&\n        context.watch<SettingsProvider>().desktopFullWidthChat);"),
+              ("    final maxContentWidth = fullWidth\n        ? double.infinity\n        : ChatLayoutConstants.maxContentWidth;\n    final bottomContentPadding = _controller.inputBarHeight + 16;",
+               "    final maxContentWidth = fullWidth\n        ? double.infinity\n        : ChatLayoutConstants.maxContentWidth;\n    final bottomContentPadding = _controller.inputBarHeight + (liteLandscape ? 4 : 16);"),
               ("      rightOverlayWidth:\n          fullWidth &&\n              settings.desktopMessageNavButtonsMode",
                "      rightOverlayWidth:\n          fullWidth && _controller.isDesktopPlatform &&\n              settings.desktopMessageNavButtonsMode"),
           ])
+          # Retain real font weights for Lite, preserving the upstream behavior outside Lite.
+          change("lib/theme/app_font_weights.dart", [
+              ("    final effectivePlatform = platform ?? defaultTargetPlatform;",
+               "    if (const bool.fromEnvironment('KELIVO_LITE')) return weight;\n    final effectivePlatform = platform ?? defaultTargetPlatform;"),
+          ])
+          # The existing global theme and Markdown renderer both use this getter.
+          change("lib/core/providers/settings_provider.dart", [
+              ("  String? get appFontFamily => _effectiveAppFontAlias ?? _appFontFamily;",
+               "  String? get appFontFamily => const bool.fromEnvironment('KELIVO_LITE')\n      ? 'KelivoInter'\n      : _effectiveAppFontAlias ?? _appFontFamily;"),
+              ("    if (_appFontLocalPath != null && _appFontLocalPath!.isNotEmpty) {",
+               "    if (!(const bool.fromEnvironment('KELIVO_LITE')) &&\n        _appFontLocalPath != null && _appFontLocalPath!.isNotEmpty) {"),
+          ])
+          # Remove only the UI-font picker; keep the independent code-font picker.
+          p = Path("lib/features/settings/pages/display_settings_page.dart")
+          content = p.read_text()
+          first = "              _iosNavRow(\n                context,\n                icon: Lucide.Type,\n                label: l10n.displaySettingsPageAppFontTitle,"
+          last = "              _iosNavRow(\n                context,\n                icon: Lucide.Code,\n                label: l10n.displaySettingsPageCodeFontTitle,"
+          assert content.count(first) == 1 and content.count(last) == 1
+          a, b = content.index(first), content.index(last)
+          assert a < b and "target: _FontTarget.app" in content[a:b]
+          p.write_text(content[:a] + content[b:])
+          # Inter has no Han glyphs. The original Android sans-serif fallback
+          # and system fallback chain continue to supply Chinese and emoji.
+          change("pubspec.yaml", [
+              ("version: 1.3.7+89", "version: 1.3.7+90"),
+              ("  shaders:\n", "  fonts:\n    - family: KelivoInter\n      fonts:\n        - asset: assets/fonts/kelivo_lite/InterVariable.ttf\n        - asset: assets/fonts/kelivo_lite/InterVariable-Italic.ttf\n          style: italic\n\n  shaders:\n"),
+              ("    - assets/model_catalog/models_dev.json", "    - assets/model_catalog/models_dev.json\n    - assets/fonts/kelivo_lite/OFL.txt"),
+          ])
+          p = Path("test/theme/kelivo_lite_font_weights_test.dart")
+          p.write_text("""import 'package:flutter/material.dart';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:Kelivo/theme/app_font_weights.dart';
+
+          void main() {
+            test('Lite retains all Android font weights', () {
+              expect(const bool.fromEnvironment('KELIVO_LITE'), isTrue);
+              for (final weight in FontWeight.values) {
+                expect(AppFontWeights.normalize(weight, platform: TargetPlatform.android), weight);
+              }
+              expect(AppFontWeights.strong, FontWeight.w700);
+            });
+          }
+          """)
           change("lib/features/home/widgets/chat_input_overlay_layout.dart", [
               ("    final isDark = Theme.of(context).brightness == Brightness.dark;",
                "    final isDark = Theme.of(context).brightness == Brightness.dark;\n    final liteLandscape = Theme.of(context).platform == TargetPlatform.android &&\n        MediaQuery.orientationOf(context) == Orientation.landscape;"),
@@ -84,13 +141,34 @@ jobs:
           p.write_text("const String siliconflowFallbackKey = '';\n")
           PY
           git diff --check
-      - name: Generate test signing key
+      - name: Test restored Android font weights
+        run: flutter test --dart-define=KELIVO_LITE=true test/theme/kelivo_lite_font_weights_test.dart
+      - name: Configure signing (persistent secret or isolated test key)
+        id: signing
         shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KELIVO_LITE_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KELIVO_LITE_KEYSTORE_PASSWORD }}
         run: |
-          keytool -genkeypair -noprompt -keystore android/app/key.jks -storetype JKS -storepass android -keypass android -alias kelivolite -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Kelivo Lite test build'
-          printf '%s\n' 'storeFile=key.jks' 'storePassword=android' 'keyAlias=kelivolite' 'keyPassword=android' > android/key.properties
+          umask 077
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASSWORD" ]]; then
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > android/app/key.jks
+            keytool -list -keystore android/app/key.jks -storepass "$KEYSTORE_PASSWORD" -alias kelivolite >/dev/null
+            SIGN_PASSWORD="$KEYSTORE_PASSWORD"
+            echo 'kind=stable' >> "$GITHUB_OUTPUT"
+          elif [[ -z "$KEYSTORE_B64" && -z "$KEYSTORE_PASSWORD" ]]; then
+            SIGN_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$SIGN_PASSWORD"
+            keytool -genkeypair -noprompt -keystore android/app/key.jks -storetype JKS -storepass "$SIGN_PASSWORD" -keypass "$SIGN_PASSWORD" -alias kelivolite -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Kelivo Lite isolated test build'
+            echo 'kind=test' >> "$GITHUB_OUTPUT"
+            echo '::warning::No persistent signing secrets configured. This is a test APK, not an upgradeable release.'
+          else
+            echo '::error::Both signing secrets must be configured together.'
+            exit 1
+          fi
+          printf '%s\n' 'storeFile=key.jks' "storePassword=$SIGN_PASSWORD" 'keyAlias=kelivolite' "keyPassword=$SIGN_PASSWORD" > android/key.properties
       - name: Build ARM32 release
-        run: flutter build apk --release --target-platform android-arm --split-per-abi
+        run: flutter build apk --release --target-platform android-arm --split-per-abi --dart-define=KELIVO_LITE=true
       - name: Verify APK
         shell: bash
         run: |
@@ -110,9 +188,19 @@ jobs:
           m = re.search(r"sdkVersion:'(\d+)'", Path('dist/apk-info.txt').read_text())
           assert m and int(m[1]) <= 27, 'APK minimum SDK exceeds Android 8.1'
           PY
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)
+          "$APKSIGNER" verify --print-certs dist/Kelivo-Lite-arm32.apk | tee dist/signing-info.txt
+          printf '%s\n' '${{ steps.signing.outputs.kind }}' > dist/signing-kind.txt
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile('dist/Kelivo-Lite-arm32.apk') as z:
+              names = z.namelist()
+              for f in ('InterVariable.ttf', 'InterVariable-Italic.ttf', 'OFL.txt'):
+                  assert 'assets/flutter_assets/assets/fonts/kelivo_lite/' + f in names, f
+          PY
           sha256sum dist/Kelivo-Lite-arm32.apk > dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelivo-Lite-arm32
+          name: Kelivo-Lite-V2-arm32-${{ steps.signing.outputs.kind }}
           path: dist/
           if-no-files-found: error
